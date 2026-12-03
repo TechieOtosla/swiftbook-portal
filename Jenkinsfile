@@ -1,15 +1,17 @@
-
 pipeline {
     agent {
         label 'maven'
     }
 
+    options {
+        skipDefaultCheckout(true)
+    }
+
     environment {
         EXPECTED_VERSION = '1.0.3'
-        EXPECTED_SHA256 = '4105a6f92ee6e0b4efd7e1889e21fa05a03213f3a83b7821a53b072f4b3295bc'
-        TOMCAT_HOST = '172.31.43.8'
-        DEPLOY_USER = 'swiftbook-deploy'
-        SSH_KEY = '/home/jenkins/.ssh/id_ed25519'
+        ARTIFACTORY_BASE_URL = 'http://172.31.16.126:8082/artifactory'
+        ARTIFACTORY_REPOSITORY = 'swiftbook-releases-local'
+        MAVEN_SETTINGS = '/var/lib/jenkins/.m2/settings.xml'
     }
 
     stages {
@@ -19,120 +21,99 @@ pipeline {
             }
         }
 
-        stage('Build') {
+        stage('Build, Test and Publish') {
             steps {
-                sh '''
-                    set -eu
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'artifactory-jenkins',
+                        usernameVariable: 'ARTIFACTORY_USERNAME',
+                        passwordVariable: 'ARTIFACTORY_PASSWORD'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
+                        set +x
 
-                    umask 0022
-                    printf 'Jenkins build-shell umask: '
-                    umask
+                        umask 0022
+                        chmod 644 pom.xml
 
-                    chmod 644 pom.xml
-                    mvn -s /home/jenkins/.m2/settings.xml clean package
+                        echo "Building and testing SwiftBook..."
+                        mvn -B -s "$MAVEN_SETTINGS" clean deploy
 
-                    stat -c 'Generated metadata: %a %A %U:%G %n' target/maven-archiver/pom.properties
+                        echo "Checking generated WAR..."
+                        test -s target/swiftbook-portal.war
 
-                    unzip -p target/swiftbook-portal.war \
-                        META-INF/maven/com.swiftbook/swiftbook-portal/pom.properties \
-                        | grep -Fx "version=${EXPECTED_VERSION}"
+                        unzip -p target/swiftbook-portal.war \
+                            META-INF/maven/com.swiftbook/swiftbook-portal/pom.properties \
+                            | grep -Fx "version=${EXPECTED_VERSION}"
 
-                    sha256sum target/swiftbook-portal.war \
-                        | grep -F "${EXPECTED_SHA256}"
+                        echo "Local WAR checksum:"
+                        sha256sum target/swiftbook-portal.war
 
-                    echo "Build and artifact verification successful."
-                '''
-            }
-        }
-
-        stage('Deploy to Staging') {
-            steps {
-                sh '''
-                    set -eu
-
-                    scp -o BatchMode=yes \
-                        -i "${SSH_KEY}" \
-                        target/swiftbook-portal.war \
-                        "${DEPLOY_USER}@${TOMCAT_HOST}:/opt/tomcat-staging/webapps/"
-
-                     ssh -o BatchMode=yes \
-    -i "${SSH_KEY}" \
-    "${DEPLOY_USER}@${TOMCAT_HOST}" \
-    'set -eu
-     for attempt in $(seq 1 12); do
-         if sha256sum /opt/tomcat-staging/webapps/swiftbook-portal.war | grep -F "4105a6f92ee6e0b4efd7e1889e21fa05a03213f3a83b7821a53b072f4b3295bc" \
-            && grep -Fqx "version=1.0.3" /opt/tomcat-staging/webapps/swiftbook-portal/META-INF/maven/com.swiftbook/swiftbook-portal/pom.properties \
-            && curl -fsS --connect-timeout 5 --max-time 15 http://127.0.0.1:8180/swiftbook-portal/ >/dev/null; then
-             echo "Staging deployment verified successfully."
-             exit 0
-         fi
-         echo "Waiting for staging deployment verification (attempt $attempt of 12)..."
-         sleep 5
-     done
-     echo "Staging verification failed after 60 seconds."
-     exit 1'
-                '''
-            }
-        }
-
-        stage('Approve Production') {
-            steps {
-                timeout(time: 30, unit: 'MINUTES') {
-                    input message: 'Approve SwiftBook 1.0.3 production deployment? Update the production deployment script version and checksum pin before proceeding.', ok: 'Proceed with production'
+                        echo "Maven build, tests and publication completed."
+                    '''
                 }
             }
         }
 
-        stage('Deploy to Production') {
+        stage('Verify Artifactory Publication') {
             steps {
-                sh '''
-                    set -eu
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'artifactory-jenkins',
+                        usernameVariable: 'ARTIFACTORY_USERNAME',
+                        passwordVariable: 'ARTIFACTORY_PASSWORD'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
+                        set +x
 
-                    scp -o BatchMode=yes \
-                        -i "${SSH_KEY}" \
-                        target/swiftbook-portal.war \
-                        "${DEPLOY_USER}@${TOMCAT_HOST}:/opt/swiftbook-incoming/swiftbook-portal.war"
+                        ARTIFACT_PATH="com/swiftbook/swiftbook-portal/${EXPECTED_VERSION}/swiftbook-portal-${EXPECTED_VERSION}.war"
+                        POM_PATH="com/swiftbook/swiftbook-portal/${EXPECTED_VERSION}/swiftbook-portal-${EXPECTED_VERSION}.pom"
 
-                    ssh -o BatchMode=yes \
-                        -i "${SSH_KEY}" \
-                        "${DEPLOY_USER}@${TOMCAT_HOST}" \
-                        'set -eu
-                         sudo -n /usr/local/sbin/deploy-swiftbook-production.sh'
-                '''
-            }
-        }
+                        TEMP_DIR=$(mktemp -d)
+                        trap 'rm -rf "$TEMP_DIR"' EXIT
 
-        stage('Verify Production') {
-            steps {
-                sh '''
-                    set -eu
+                        echo "Downloading published WAR for verification..."
 
-                    ssh -o BatchMode=yes \
-                        -i "${SSH_KEY}" \
-                        "${DEPLOY_USER}@${TOMCAT_HOST}" \
-                        'set -eu
-                         attempt=1
-                         while [ "$attempt" -le 12 ]; do
-                             if sha256sum /opt/tomcat/webapps/swiftbook-portal.war | grep -F "4105a6f92ee6e0b4efd7e1889e21fa05a03213f3a83b7821a53b072f4b3295bc" \
-                                && unzip -p /opt/tomcat/webapps/swiftbook-portal.war META-INF/maven/com.swiftbook/swiftbook-portal/pom.properties | grep -Fqx "version=1.0.3" \
-                                && curl -fsS --connect-timeout 5 --max-time 15 http://127.0.0.1:8080/swiftbook-portal/ >/dev/null; then
-                                 echo "Production deployment verified successfully."
-                                 exit 0
-                             fi
-                             echo "Waiting for production verification (attempt $attempt of 12)..."
-                             sleep 5
-                             attempt=$((attempt + 1))
-                         done
-                         echo "Production verification failed after 60 seconds."
-                         exit 1'
-                '''
+                        curl -fsS \
+                            --user "$ARTIFACTORY_USERNAME:$ARTIFACTORY_PASSWORD" \
+                            "$ARTIFACTORY_BASE_URL/$ARTIFACTORY_REPOSITORY/$ARTIFACT_PATH" \
+                            -o "$TEMP_DIR/swiftbook-portal.war"
+
+                        echo "Downloading published Maven POM..."
+
+                        curl -fsS \
+                            --user "$ARTIFACTORY_USERNAME:$ARTIFACTORY_PASSWORD" \
+                            "$ARTIFACTORY_BASE_URL/$ARTIFACTORY_REPOSITORY/$POM_PATH" \
+                            -o "$TEMP_DIR/swiftbook-portal.pom"
+
+                        LOCAL_SHA=$(sha256sum target/swiftbook-portal.war | awk '{print $1}')
+                        REMOTE_SHA=$(sha256sum "$TEMP_DIR/swiftbook-portal.war" | awk '{print $1}')
+
+                        echo "Local SHA-256:  $LOCAL_SHA"
+                        echo "Remote SHA-256: $REMOTE_SHA"
+
+                        if [ "$LOCAL_SHA" != "$REMOTE_SHA" ]; then
+                            echo "ERROR: Published WAR checksum does not match."
+                            exit 1
+                        fi
+
+                        grep -Fq '<groupId>com.swiftbook</groupId>' "$TEMP_DIR/swiftbook-portal.pom"
+                        grep -Fq '<artifactId>swiftbook-portal</artifactId>' "$TEMP_DIR/swiftbook-portal.pom"
+                        grep -Fq "<version>${EXPECTED_VERSION}</version>" "$TEMP_DIR/swiftbook-portal.pom"
+
+                        echo "SUCCESS: Published WAR checksum and Maven coordinates verified."
+                    '''
+                }
             }
         }
     }
 
     post {
         success {
-            echo 'SwiftBook build, staging deployment and production verification successful!'
+            echo 'SwiftBook build, tests, Artifactory publication and verification successful!'
         }
 
         failure {
