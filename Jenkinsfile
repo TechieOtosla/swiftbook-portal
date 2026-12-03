@@ -8,7 +8,7 @@ pipeline {
     }
 
     environment {
-        EXPECTED_VERSION = '1.0.3'
+        EXPECTED_VERSION = '1.0.4'
         ARTIFACTORY_BASE_URL = 'http://172.31.16.126:8082/artifactory'
         ARTIFACTORY_REPOSITORY = 'swiftbook-releases-local'
         MAVEN_SETTINGS = '/var/lib/jenkins/.m2/settings.xml'
