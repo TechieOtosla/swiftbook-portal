@@ -38,7 +38,7 @@
         <repository>
             <id>swiftbook-releases-local</id>
             <name>SwiftBook Releases</name>
-            <url>http://172.31.39.111:8082/artifactory/swiftbook-releases-local</url>
+            <url>http://172.31.16.126:8082/artifactory/swiftbook-releases-local</url>
         </repository>
     </distributionManagement>
 
