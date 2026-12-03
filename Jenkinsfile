@@ -8,10 +8,11 @@ pipeline {
     }
 
     environment {
-        EXPECTED_VERSION = '1.0.4'
+        EXPECTED_VERSION = '1.0.5'
         ARTIFACTORY_BASE_URL = 'http://172.31.16.126:8082/artifactory'
         ARTIFACTORY_REPOSITORY = 'swiftbook-releases-local'
         MAVEN_SETTINGS = '/var/lib/jenkins/.m2/settings.xml'
+        TOMCAT_URL = 'http://127.0.0.1:8180/swiftbook-portal/'
     }
 
     stages {
@@ -50,7 +51,7 @@ pipeline {
                         echo "Local WAR checksum:"
                         sha256sum target/swiftbook-portal.war
 
-                        echo "Maven build, tests and publication completed."
+                        echo "Maven build and publication completed."
                     '''
                 }
             }
@@ -109,11 +110,41 @@ pipeline {
                 }
             }
         }
+
+        stage('Deploy to Tomcat') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Deploying SwiftBook ${EXPECTED_VERSION} to Tomcat..."
+
+                    sudo -n /usr/local/sbin/deploy-swiftbook.sh \
+                        /var/lib/jenkins/workspace/SwiftBook-CI-CD/target/swiftbook-portal.war
+
+                    echo "Checking application response..."
+
+                    ATTEMPTS=0
+                    until curl -fsS -o /dev/null "$TOMCAT_URL"; do
+                        ATTEMPTS=$((ATTEMPTS + 1))
+
+                        if [ "$ATTEMPTS" -ge 30 ]; then
+                            echo "ERROR: SwiftBook did not become available."
+                            exit 1
+                        fi
+
+                        sleep 2
+                    done
+
+                    echo "SUCCESS: SwiftBook is responding on Tomcat."
+                    curl -sS -o /dev/null -w 'HTTP status: %{http_code}\\n' "$TOMCAT_URL"
+                '''
+            }
+        }
     }
 
     post {
         success {
-            echo 'SwiftBook build, tests, Artifactory publication and verification successful!'
+            echo 'SwiftBook build, Artifactory publication, verification and Tomcat deployment successful!'
         }
 
         failure {
