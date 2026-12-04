@@ -8,11 +8,12 @@ pipeline {
     }
 
     environment {
-        EXPECTED_VERSION = '1.0.6'
+        EXPECTED_VERSION = '1.0.7'
         ARTIFACTORY_BASE_URL = 'http://172.31.16.126:8082/artifactory'
         ARTIFACTORY_REPOSITORY = 'swiftbook-releases-local'
         MAVEN_SETTINGS = '/var/lib/jenkins/.m2/settings.xml'
         TOMCAT_URL = 'http://127.0.0.1:8180/swiftbook-portal/'
+        DOCKER_IMAGE = 'swiftbook-portal'
     }
 
     stages {
@@ -111,6 +112,35 @@ pipeline {
             }
         }
 
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Checking Dockerfile and WAR..."
+
+                    test -s Dockerfile
+                    test -s .dockerignore
+                    test -s target/swiftbook-portal.war
+
+                    echo "Building SwiftBook Docker image..."
+
+                    docker build \
+                        --pull=false \
+                        -t "${DOCKER_IMAGE}:${EXPECTED_VERSION}" \
+                        .
+
+                    echo "Verifying Docker image..."
+
+                    docker image inspect \
+                        "${DOCKER_IMAGE}:${EXPECTED_VERSION}" \
+                        --format 'Image ID: {{.Id}}'
+
+                    echo "SUCCESS: Docker image built."
+                '''
+            }
+        }
+
         stage('Deploy to Tomcat') {
             steps {
                 sh '''
@@ -144,7 +174,7 @@ pipeline {
 
     post {
         success {
-            echo 'SwiftBook build, Artifactory publication, verification and Tomcat deployment successful!'
+            echo 'SwiftBook build, publication, verification, Docker image build and Tomcat deployment successful!'
         }
 
         failure {
